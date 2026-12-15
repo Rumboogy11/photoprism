@@ -16,7 +16,10 @@ WORKDIR "/go/src/github.com/photoprism/photoprism"
 COPY . .
 
 # Build app.
-RUN make all install DESTDIR=/opt/photoprism
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/root/.npm \
+    make all install DESTDIR=/opt/photoprism
 
 ################################################## PRODUCTION STAGE ####################################################
 #### Base Image: Ubuntu 26.10 (Stonking Stingray)

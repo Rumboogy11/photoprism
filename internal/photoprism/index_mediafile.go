@@ -3,6 +3,7 @@ package photoprism
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -27,6 +28,22 @@ import (
 // MediaFile indexes a single media file on behalf of the default owner.
 func (ind *Index) MediaFile(m *MediaFile, o IndexOptions, originalName, photoUID string) (result IndexResult) {
 	return ind.UserMediaFile(m, o, originalName, photoUID, entity.OwnerUnknown)
+}
+
+// sameFileOnDisk reports whether pathA and pathB resolve to the same underlying file.
+func sameFileOnDisk(pathA, pathB string) bool {
+	if pathA == "" || pathB == "" {
+		return false
+	}
+	infoA, errA := os.Stat(pathA)
+	if errA != nil {
+		return false
+	}
+	infoB, errB := os.Stat(pathB)
+	if errB != nil {
+		return false
+	}
+	return os.SameFile(infoA, infoB)
 }
 
 // UserMediaFile indexes a single media file for the provided owner, performing duplicate detection,
@@ -121,9 +138,11 @@ func (ind *Index) UserMediaFile(m *MediaFile, o IndexOptions, originalName, phot
 			indFileName = FileName(file.FileRoot, file.FileName)
 		}
 
+		sameCaseFile := fileExists && strings.EqualFold(indFileName, m.FileName()) && sameFileOnDisk(indFileName, m.FileName())
+
 		if !fileExists {
 			// Do nothing.
-		} else if fs.FileExists(indFileName) {
+		} else if !sameCaseFile && fs.FileExists(indFileName) {
 			if err = entity.AddDuplicate(m.RootRelName(), m.Root(), m.Hash(), m.FileSize(), m.ModTime().Unix()); err != nil {
 				log.Errorf("index: %s in %s", err, m.RootRelName())
 			}
@@ -134,6 +153,8 @@ func (ind *Index) UserMediaFile(m *MediaFile, o IndexOptions, originalName, phot
 			result.Status = IndexFailed
 			result.Err = fmt.Errorf("index: %s in %s (rename)", err, logName)
 			return result
+		} else if sameCaseFile {
+			fileRenamed = true
 		} else if renamedSidecars, err := m.RenameSidecarFiles(indFileName); err != nil {
 			log.Errorf("index: %s in %s (rename sidecars)", err.Error(), logName)
 

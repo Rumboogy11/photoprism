@@ -313,6 +313,19 @@ func TestIndexResult_Archived(t *testing.T) {
 	})
 }
 
+func TestSameFileOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	fileA := filepath.Join(dir, "a.jpg")
+	fileB := filepath.Join(dir, "b.jpg")
+	require.NoError(t, os.WriteFile(fileA, []byte("a"), 0644))
+	require.NoError(t, os.WriteFile(fileB, []byte("b"), 0644))
+
+	assert.True(t, sameFileOnDisk(fileA, fileA))
+	assert.False(t, sameFileOnDisk(fileA, fileB))
+	assert.False(t, sameFileOnDisk(fileA, filepath.Join(dir, "missing.jpg")))
+	assert.False(t, sameFileOnDisk("", fileA))
+}
+
 func TestIndexResult_Skipped(t *testing.T) {
 	t.Run("True", func(t *testing.T) {
 		r := &IndexResult{IndexSkipped, nil, 5, "", 5, ""}

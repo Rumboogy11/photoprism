@@ -1,8 +1,8 @@
 package vision
 
 import (
+	"bytes"
 	"fmt"
-	"os"
 
 	"github.com/photoprism/photoprism/pkg/clean"
 	"github.com/photoprism/photoprism/pkg/http/scheme"
@@ -29,14 +29,11 @@ func NewApiRequestOllama(images Files, fileScheme scheme.Type, mediaSrc media.Sr
 		case media.SrcLocal:
 			switch fileScheme {
 			case scheme.Data, scheme.Base64:
-				file, err := os.Open(images[i])
+				data, err := localImageData(images[i])
 				if err != nil {
 					return nil, fmt.Errorf("%w (create data url)", err)
 				}
-				imagesData[i] = media.DataBase64(file)
-				if err := file.Close(); err != nil {
-					return nil, fmt.Errorf("%s (close data url)", err)
-				}
+				imagesData[i] = media.DataBase64(bytes.NewReader(data))
 			default:
 				return nil, fmt.Errorf("unsupported file scheme %s", clean.Log(fileScheme))
 			}

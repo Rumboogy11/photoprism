@@ -1,11 +1,11 @@
 package vision
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 
@@ -208,14 +208,11 @@ func NewApiRequestImages(images Files, fileScheme scheme.Type, mediaSrc media.Sr
 					imageUrls[i] = fmt.Sprintf("%s/%s", DownloadUrl, fileUuid)
 				}
 			case scheme.Data:
-				file, err := os.Open(images[i])
+				data, err := localImageData(images[i])
 				if err != nil {
 					return nil, fmt.Errorf("%w (create data url)", err)
 				}
-				imageUrls[i] = media.DataUrl(file)
-				if err := file.Close(); err != nil {
-					return nil, fmt.Errorf("%s (close data url)", err)
-				}
+				imageUrls[i] = media.DataUrl(bytes.NewReader(data))
 			default:
 				return nil, fmt.Errorf("unsupported file scheme %s", clean.Log(fileScheme))
 			}

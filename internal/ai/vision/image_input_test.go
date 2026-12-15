@@ -143,3 +143,29 @@ func TestRemoteImageData(t *testing.T) {
 		assert.Error(t, err)
 	})
 }
+
+func TestNormalizeBaselineJPEG(t *testing.T) {
+	t.Run("NonProgressiveUnchanged", func(t *testing.T) {
+		data, err := os.ReadFile("testdata/face_160x160.jpg")
+		require.NoError(t, err)
+		assert.False(t, isProgressiveJPEG(data))
+		assert.Equal(t, data, normalizeBaselineJPEG(data))
+	})
+	t.Run("NonJPEGUnchanged", func(t *testing.T) {
+		png := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}
+		assert.False(t, isProgressiveJPEG(png))
+		assert.Equal(t, png, normalizeBaselineJPEG(png))
+	})
+	t.Run("ProgressiveDetected", func(t *testing.T) {
+		// Minimal JPEG header containing an APP0 segment and SOF2 (0xFFC2) marker.
+		prog := []byte{
+			0xFF, 0xD8,
+			0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00,
+			0xFF, 0xC2, 0x00, 0x04, 0x08, 0x00,
+			0xFF, 0xDA,
+		}
+		assert.True(t, isProgressiveJPEG(prog))
+		// Corrupt body falls back cleanly to original bytes.
+		assert.Equal(t, prog, normalizeBaselineJPEG(prog))
+	})
+}

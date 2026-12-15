@@ -6,6 +6,11 @@
 
 Entry point for agents. Humans read [`README.md`](README.md).
 
+## Fork Policy
+
+- This repository is a personal fork (`Rumboogy11/photoprism`) of `photoprism/photoprism`.
+- **Do not push, open pull requests, or write to `photoprism/photoprism` (`upstream`).** Only push changes to the fork (`origin` / `Rumboogy11/photoprism`).
+
 ## Sources of Truth
 
 - Makefile: https://github.com/photoprism/photoprism/blob/develop/Makefile

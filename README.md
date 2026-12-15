@@ -1,6 +1,8 @@
 PhotoPrism: Browse Your Life in Pictures
 ========================================
 
+> **Fork Notice:** This is a personal fork (`Rumboogy11/photoprism`) of `photoprism/photoprism`. Do not push, open pull requests, or otherwise attempt to write to the upstream `photoprism/photoprism` repository.
+
 [![License: AGPL](https://img.shields.io/badge/license-AGPL%203.0-454377.svg)](https://docs.photoprism.app/license/agpl/)
 [![Documentation](https://img.shields.io/badge/read-the%20docs-4d6a91.svg)](https://docs.photoprism.app/)
 [![Community Chat](https://img.shields.io/badge/chat-on%20gitter-4d6a91.svg)](https://link.photoprism.app/chat)

@@ -6,6 +6,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dustin/go-humanize/english"
@@ -28,12 +29,28 @@ import (
 // Vision orchestrates background computer-vision tasks (labels, captions,
 // NSFW detection). It wraps configuration lookups and scheduling helpers.
 type Vision struct {
-	conf *config.Config
+	conf    *config.Config
+	workers int
 }
 
 // NewVision constructs a Vision worker bound to the provided configuration.
 func NewVision(conf *config.Config) *Vision {
 	return &Vision{conf: conf}
+}
+
+// SetWorkers overrides the configured number of concurrent picture workers.
+func (w *Vision) SetWorkers(workers int) *Vision {
+	w.workers = workers
+	return w
+}
+
+// Workers returns the effective number of concurrent picture workers.
+func (w *Vision) Workers() int {
+	if w != nil && w.workers > 0 {
+		return w.workers
+	}
+
+	return vision.Config.GetWorkers()
 }
 
 // StartScheduled executes the worker in scheduled mode, selecting models that
@@ -196,131 +213,105 @@ func (w *Vision) Start(filter string, count int, models []string, customSrc stri
 	pageSize := max(visionStatesPageSize, 1)
 	var states map[uint]query.PhotoVisionState
 
-	for i, picture := range pictures {
-		if mutex.VisionWorker.Canceled() {
-			return errors.New("vision: worker canceled")
-		}
+	opts := visionRunOptions{
+		customSrc:      customSrc,
+		force:          force,
+		updateLabels:   updateLabels,
+		updateCaptions: updateCaptions,
+		updateNsfw:     updateNsfw,
+		detectFaces:    detectFaces,
+	}
 
-		events.FlushDue()
-
-		if prefilter && i%pageSize == 0 {
-			states = visionPictureStates(pictures[i:min(i+pageSize, len(pictures))])
-		}
-
-		if prefilter && states != nil {
-			if state, found := states[picture.ID]; !work.needed(state, found) {
-				continue
+	numWorkers := min(w.Workers(), len(pictures))
+	if numWorkers <= 1 {
+		for i, picture := range pictures {
+			if mutex.VisionWorker.Canceled() {
+				return errors.New("vision: worker canceled")
 			}
-		}
 
-		m, loadErr := loadVisionPhoto(picture.UID)
+			events.FlushDue()
 
-		if loadErr != nil {
-			log.Errorf("vision: failed to load %s (%s)", picture.UID, loadErr)
-			continue
-		}
+			if prefilter && i%pageSize == 0 {
+				states = visionPictureStates(pictures[i:min(i+pageSize, len(pictures))])
+			}
 
-		logName := m.String()
-
-		generateLabels := updateLabels && m.ShouldGenerateLabels(force)
-		generateCaptions := updateCaptions && m.ShouldGenerateCaption(customSrc, force)
-		detectNsfw := updateNsfw && (!m.PhotoPrivate || force)
-
-		if !generateLabels && !generateCaptions && !detectNsfw && !detectFaces {
-			continue
-		}
-
-		processed++
-
-		fileName := photoprism.ConfigFileName(w.conf, picture.FileRoot, picture.FileName)
-		file, fileErr := photoprism.NewMediaFile(fileName)
-
-		if fileErr != nil {
-			log.Errorf("vision: failed to open %s (%s)", logName, fileErr)
-			continue
-		}
-
-		// Track whether this iteration produced metadata that needs persisting.
-		changed := false
-
-		if detectFaces {
-			if primaryFile, err := m.PrimaryFile(); err != nil {
-				log.Debugf("vision: photo %s has invalid primary file (%s)", logName, clean.Error(err))
-			} else if primaryFile == nil {
-				log.Debugf("vision: missing primary file for %s", logName)
-			} else if markers := primaryFile.Markers(); markers == nil {
-				log.Errorf("vision: failed loading markers for %s", logName)
-			} else {
-				expected := markers.DetectedFaceCount()
-				faces, detectErr := photoprism.DetectFaces(file, expected)
-				if detectErr != nil {
-					log.Debugf("vision: %s in %s (detect faces)", detectErr, clean.Log(file.BaseName()))
-				} else if saved, faceCount, applyErr := photoprism.ApplyDetectedFaces(file, primaryFile, faces); applyErr != nil {
-					log.Warnf("vision: %s in %s (save faces)", clean.Error(applyErr), logName)
-				} else if saved {
-					m.PhotoFaces = faceCount
-					updateFaces = true
-					changed = true
+			if prefilter && states != nil {
+				if state, found := states[picture.ID]; !work.needed(state, found) {
+					continue
 				}
 			}
-		}
 
-		// Generate labels.
-		if generateLabels {
-			if labels := file.GenerateLabels(customSrc); len(labels) > 0 {
-				if flag, write := labelsPrivateFlag(w.conf, m.PhotoPrivate, labels); write {
-					m.PhotoPrivate = flag
-					log.Infof("vision: changed private flag of %s to %t (labels)", logName, m.PhotoPrivate)
-				}
-				m.AddLabels(labels)
-				changed = true
+			res := w.processPicture(picture, opts, nil)
+			if res.processed {
+				processed++
 			}
-		}
-
-		// Detect NSFW content.
-		if detectNsfw {
-			result := file.DetectNSFW()
-
-			if private, write := nsfwPrivateFlag(m.PhotoPrivate, result); write {
-				m.PhotoPrivate = private
-				changed = true
-				log.Infof("vision: changed private flag of %s to %t", logName, m.PhotoPrivate)
-			} else if result.IsUnavailable() {
-				event.SystemWarn([]string{"vision", "nsfw detection unavailable for %s (%s)"}, logName, clean.Log(result.Reason))
-			}
-		}
-
-		// Generate a caption if none exists or the force flag is used,
-		// and only if no caption was set or removed by a higher-priority source.
-		if generateCaptions {
-			if caption, captionErr := file.GenerateCaption(customSrc); captionErr != nil {
-				log.Warnf("vision: %s in %s (generate caption)", clean.Error(captionErr), logName)
-			} else if text := strings.TrimSpace(caption.Text); text != "" {
-				m.SetCaption(text, caption.Source)
-				if updateErr := m.UpdateCaptionLabels(); updateErr != nil {
-					log.Warnf("vision: %s in %s (update caption labels)", clean.Error(updateErr), logName)
-				}
-				changed = true
-				log.Infof("vision: changed caption of %s to %s", logName, clean.Log(m.PhotoCaption))
-			}
-		}
-
-		if changed {
-			if saveErr := m.SaveVision(); saveErr == nil {
+			if res.updated {
 				updated++
-				events.Add(m.PhotoUID)
+				events.Add(res.photoUID)
+			}
+			if res.facesUpdated {
+				updateFaces = true
+			}
 
-				// Save sidecar YAML backup if enabled. Writing it only after a successful
-				// save keeps the backup from describing metadata the database rejected.
-				if w.conf.SidecarYaml() {
-					if yamlErr := m.SaveSidecarYaml(w.conf.OriginalsPath(), w.conf.SidecarPath()); yamlErr != nil {
-						log.Errorf("vision: %s in %s (save yaml sidecar)", clean.Error(yamlErr), logName)
-					}
-				}
+			if mutex.VisionWorker.Canceled() {
+				return errors.New("vision: worker canceled")
 			}
 		}
+	} else {
+		log.Infof("vision: using %d workers", numWorkers)
+		jobs := make(chan visionPicture, numWorkers)
+		var wg sync.WaitGroup
+		var saveMu sync.Mutex
 
-		if mutex.VisionWorker.Canceled() {
+		for range numWorkers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for picture := range jobs {
+					if mutex.VisionWorker.Canceled() {
+						return
+					}
+					res := w.processPicture(picture, opts, &saveMu)
+					saveMu.Lock()
+					if res.processed {
+						processed++
+					}
+					if res.updated {
+						updated++
+						events.Add(res.photoUID)
+					}
+					if res.facesUpdated {
+						updateFaces = true
+					}
+					events.FlushDue()
+					saveMu.Unlock()
+				}
+			}()
+		}
+
+		canceled := false
+		for i, picture := range pictures {
+			if mutex.VisionWorker.Canceled() {
+				canceled = true
+				break
+			}
+
+			if prefilter && i%pageSize == 0 {
+				states = visionPictureStates(pictures[i:min(i+pageSize, len(pictures))])
+			}
+
+			if prefilter && states != nil {
+				if state, found := states[picture.ID]; !work.needed(state, found) {
+					continue
+				}
+			}
+
+			jobs <- picture
+		}
+		close(jobs)
+		wg.Wait()
+
+		if canceled || mutex.VisionWorker.Canceled() {
 			return errors.New("vision: worker canceled")
 		}
 	}
@@ -376,6 +367,146 @@ func (w *Vision) Start(filter string, count int, models []string, customSrc stri
 	}
 
 	return nil
+}
+
+type visionRunOptions struct {
+	customSrc      string
+	force          bool
+	updateLabels   bool
+	updateCaptions bool
+	updateNsfw     bool
+	detectFaces    bool
+}
+
+type visionPictureResult struct {
+	photoUID     string
+	processed    bool
+	updated      bool
+	facesUpdated bool
+}
+
+// processPicture runs the requested vision models sequentially on a single picture.
+func (w *Vision) processPicture(picture visionPicture, opts visionRunOptions, saveMu *sync.Mutex) (res visionPictureResult) {
+	m, loadErr := loadVisionPhoto(picture.UID)
+	if loadErr != nil {
+		log.Errorf("vision: failed to load %s (%s)", picture.UID, loadErr)
+		return res
+	}
+
+	logName := m.String()
+
+	generateLabels := opts.updateLabels && m.ShouldGenerateLabels(opts.force)
+	generateCaptions := opts.updateCaptions && m.ShouldGenerateCaption(opts.customSrc, opts.force)
+	detectNsfw := opts.updateNsfw && (!m.PhotoPrivate || opts.force)
+
+	if !generateLabels && !generateCaptions && !detectNsfw && !opts.detectFaces {
+		return res
+	}
+
+	res.processed = true
+
+	fileName := photoprism.ConfigFileName(w.conf, picture.FileRoot, picture.FileName)
+	file, fileErr := photoprism.NewMediaFile(fileName)
+	if fileErr != nil {
+		log.Errorf("vision: failed to open %s (%s)", logName, fileErr)
+		return res
+	}
+
+	changed := false
+
+	if opts.detectFaces {
+		if primaryFile, err := m.PrimaryFile(); err != nil {
+			log.Debugf("vision: photo %s has invalid primary file (%s)", logName, clean.Error(err))
+		} else if primaryFile == nil {
+			log.Debugf("vision: missing primary file for %s", logName)
+		} else if markers := primaryFile.Markers(); markers == nil {
+			log.Errorf("vision: failed loading markers for %s", logName)
+		} else {
+			expected := markers.DetectedFaceCount()
+			faces, detectErr := photoprism.DetectFaces(file, expected)
+			if detectErr != nil {
+				log.Debugf("vision: %s in %s (detect faces)", detectErr, clean.Log(file.BaseName()))
+			} else {
+				if saveMu != nil {
+					saveMu.Lock()
+				}
+				saved, faceCount, applyErr := photoprism.ApplyDetectedFaces(file, primaryFile, faces)
+				if saveMu != nil {
+					saveMu.Unlock()
+				}
+				if applyErr != nil {
+					log.Warnf("vision: %s in %s (save faces)", clean.Error(applyErr), logName)
+				} else if saved {
+					m.PhotoFaces = faceCount
+					res.facesUpdated = true
+					changed = true
+				}
+			}
+		}
+	}
+
+	// Generate labels.
+	if generateLabels {
+		if labels := file.GenerateLabels(opts.customSrc); len(labels) > 0 {
+			if flag, write := labelsPrivateFlag(w.conf, m.PhotoPrivate, labels); write {
+				m.PhotoPrivate = flag
+				log.Infof("vision: changed private flag of %s to %t (labels)", logName, m.PhotoPrivate)
+			}
+			m.AddLabels(labels)
+			changed = true
+		}
+	}
+
+	// Detect NSFW content.
+	if detectNsfw {
+		result := file.DetectNSFW()
+
+		if private, write := nsfwPrivateFlag(m.PhotoPrivate, result); write {
+			m.PhotoPrivate = private
+			changed = true
+			log.Infof("vision: changed private flag of %s to %t", logName, m.PhotoPrivate)
+		} else if result.IsUnavailable() {
+			event.SystemWarn([]string{"vision", "nsfw detection unavailable for %s (%s)"}, logName, clean.Log(result.Reason))
+		}
+	}
+
+	// Generate a caption if none exists or the force flag is used,
+	// and only if no caption was set or removed by a higher-priority source.
+	if generateCaptions {
+		if caption, captionErr := file.GenerateCaption(opts.customSrc); captionErr != nil {
+			log.Warnf("vision: %s in %s (generate caption)", clean.Error(captionErr), logName)
+		} else if text := strings.TrimSpace(caption.Text); text != "" {
+			m.SetCaption(text, caption.Source)
+			if updateErr := m.UpdateCaptionLabels(); updateErr != nil {
+				log.Warnf("vision: %s in %s (update caption labels)", clean.Error(updateErr), logName)
+			}
+			changed = true
+			log.Infof("vision: changed caption of %s to %s", logName, clean.Log(m.PhotoCaption))
+		}
+	}
+
+	if changed {
+		if saveMu != nil {
+			saveMu.Lock()
+		}
+		if saveErr := m.SaveVision(); saveErr == nil {
+			res.updated = true
+			res.photoUID = m.PhotoUID
+
+			// Save sidecar YAML backup if enabled. Writing it only after a successful
+			// save keeps the backup from describing metadata the database rejected.
+			if w.conf.SidecarYaml() {
+				if yamlErr := m.SaveSidecarYaml(w.conf.OriginalsPath(), w.conf.SidecarPath()); yamlErr != nil {
+					log.Errorf("vision: %s in %s (save yaml sidecar)", clean.Error(yamlErr), logName)
+				}
+			}
+		}
+		if saveMu != nil {
+			saveMu.Unlock()
+		}
+	}
+
+	return res
 }
 
 // nsfwPrivateFlag returns the private flag an NSFW decision implies and whether to write it.

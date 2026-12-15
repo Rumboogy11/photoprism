@@ -71,6 +71,16 @@ var Config = NewConfig()
 type ConfigValues struct {
 	Models     Models     `yaml:"Models,omitempty" json:"models,omitempty"`
 	Thresholds Thresholds `yaml:"Thresholds,omitempty" json:"thresholds"`
+	Workers    int        `yaml:"Workers,omitempty" json:"workers,omitempty"`
+}
+
+// GetWorkers returns the configured number of concurrent vision workers, defaulting to 1.
+func (c *ConfigValues) GetWorkers() int {
+	if c == nil || c.Workers < 1 {
+		return 1
+	}
+
+	return c.Workers
 }
 
 // SetOnnxProvider updates the execution provider used by label and NSFW models.

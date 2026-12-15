@@ -740,3 +740,18 @@ func TestModeDisablementPersistence(t *testing.T) {
 	assert.False(t, loaded.Models[0].Disabled)
 	assert.False(t, loaded.Models[0].DisabledByMode)
 }
+
+// TestConfigValues_Workers verifies Workers YAML loading and default fallback.
+func TestConfigValues_Workers(t *testing.T) {
+	var nilCfg *ConfigValues
+	assert.Equal(t, 1, nilCfg.GetWorkers())
+
+	cfg := NewConfig()
+	assert.Equal(t, 1, cfg.GetWorkers())
+
+	filename := filepath.Join(t.TempDir(), "vision.yml")
+	require.NoError(t, os.WriteFile(filename, []byte("Workers: 3\n"), fs.ModeConfigFile))
+	require.NoError(t, cfg.Load(filename))
+	assert.Equal(t, 3, cfg.Workers)
+	assert.Equal(t, 3, cfg.GetWorkers())
+}

@@ -102,6 +102,24 @@ func TestVision_Start(t *testing.T) {
 			assert.Equal(t, "A generated caption", refreshed.PhotoCaption)
 		}
 	})
+	t.Run("ParallelWorkers", func(t *testing.T) {
+		conf := newVisionTestConfig(t, "workers-vision-parallel")
+		uids := prepareVisionPhotos(t, conf)
+		stubVisionCaption(t, nil)
+
+		hook := captureVisionLog(t)
+		worker := NewVision(conf).SetWorkers(2)
+		assert.Equal(t, 2, worker.Workers())
+
+		require.NoError(t, worker.Start("uid:"+strings.Join(uids, "|"), 10, []string{vision.ModelTypeCaption}, entity.SrcOllama, true, vision.RunManual))
+		assert.Contains(t, visionLogMessages(hook), "vision: using 2 workers")
+
+		for _, uid := range uids {
+			refreshed := entity.FindPhoto(entity.Photo{PhotoUID: uid})
+			require.NotNil(t, refreshed)
+			assert.Equal(t, "A generated caption", refreshed.PhotoCaption)
+		}
+	})
 	t.Run("CaptionsAcrossPages", func(t *testing.T) {
 		conf := newVisionTestConfig(t, "workers-vision-pages")
 		uids := prepareVisionPhotos(t, conf)

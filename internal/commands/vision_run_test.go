@@ -56,7 +56,23 @@ func TestVisionRunCommand(t *testing.T) {
 
 		assert.Contains(t, systemMessages, "vision: skipping nsfw, because detect-nsfw is off")
 		assert.NotContains(t, messages, "vision: skipping nsfw, because detect-nsfw is off")
-		assert.Contains(t, messages, `dry-run: vision run would execute models [labels] with filter="" (count=-1, source=, force=false)`)
+		assert.Contains(t, messages, `dry-run: vision run would execute models [labels] with filter="" (count=-1, source=, force=false, workers=1)`)
+	})
+	t.Run("DryRunWorkersFlag", func(t *testing.T) {
+		logger, ok := log.(*logrus.Logger)
+		require.True(t, ok)
+		hook := test.NewLocal(logger)
+		t.Cleanup(hook.Reset)
+
+		_, err := RunWithTestContext(VisionRunCommand, []string{"run", "-m", "labels", "--workers", "3", "--dry-run"})
+		require.NoError(t, err)
+
+		var messages []string
+		for _, entry := range hook.AllEntries() {
+			messages = append(messages, entry.Message)
+		}
+
+		assert.Contains(t, messages, `dry-run: vision run would execute models [labels] with filter="" (count=-1, source=, force=false, workers=3)`)
 	})
 }
 

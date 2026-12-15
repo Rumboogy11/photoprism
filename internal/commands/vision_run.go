@@ -30,6 +30,12 @@ var VisionRunCommand = &cli.Command{
 			Aliases: []string{"f"},
 			Usage:   "replaces existing data if the model supports it and the source priority is equal or higher",
 		},
+		&cli.IntFlag{
+			Name:    "workers",
+			Aliases: []string{"w"},
+			Usage:   "number of concurrent worker goroutines (overrides vision.yml)",
+			Value:   0,
+		},
 		DryRunFlag("preview the run without executing any models"),
 	},
 	Action: visionRunAction,
@@ -39,6 +45,9 @@ var VisionRunCommand = &cli.Command{
 func visionRunAction(ctx *cli.Context) error {
 	return CallWithDependencies(ctx, func(conf *config.Config) error {
 		worker := workers.NewVision(conf)
+		if w := ctx.Int("workers"); w > 0 {
+			worker.SetWorkers(w)
+		}
 		filter := strings.TrimSpace(strings.Join(ctx.Args().Slice(), " "))
 		source, err := sanitizeVisionSource(ctx.String("source"))
 
@@ -53,7 +62,7 @@ func visionRunAction(ctx *cli.Context) error {
 			if modelList == "" {
 				modelList = "(none)"
 			}
-			log.Infof("dry-run: vision run would execute models [%s] with filter=%q (count=%d, source=%s, force=%v)", modelList, filter, ctx.Int("count"), string(source), ctx.Bool("force"))
+			log.Infof("dry-run: vision run would execute models [%s] with filter=%q (count=%d, source=%s, force=%v, workers=%d)", modelList, filter, ctx.Int("count"), string(source), ctx.Bool("force"), worker.Workers())
 			return nil
 		}
 

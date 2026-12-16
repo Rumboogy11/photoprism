@@ -92,6 +92,7 @@ func (w *Meta) Start(delay, interval time.Duration, force bool) (err error) {
 	updateFaces := updateIndex || entity.UpdateFaces.Load()
 
 	labelsModelShouldRun := w.conf.VisionModelShouldRun(vision.ModelTypeLabels, vision.RunNewlyIndexed)
+	labelSrc := effectiveLabelSource(entity.SrcAuto)
 	captionModelShouldRun := w.conf.VisionModelShouldRun(vision.ModelTypeCaption, vision.RunNewlyIndexed)
 	nsfwModelShouldRun := w.conf.VisionModelShouldRun(vision.ModelTypeNsfw, vision.RunNewlyIndexed)
 	detectFaces := w.conf.VisionModelShouldRun(vision.ModelTypeFace, vision.RunNewlyIndexed)
@@ -130,11 +131,11 @@ func (w *Meta) Start(delay, interval time.Duration, force bool) (err error) {
 			// Track whether any persistence happened for the current photo.
 			updated := false
 
-			generateLabels := labelsModelShouldRun && photo.ShouldGenerateLabels(false)
+			generateLabels := labelsModelShouldRun && photo.ShouldGenerateLabelsFrom(labelSrc, false)
 			generateCaption := captionModelShouldRun && photo.ShouldGenerateCaption(entity.SrcAuto, false)
 
 			// If configured, generate metadata for newly indexed photos using external vision services.
-			if photo.IsNewlyIndexed() && (detectFaces || generateLabels || generateCaption) {
+			if !w.conf.VisionPaused() && photo.IsNewlyIndexed() && (detectFaces || generateLabels || generateCaption) {
 				primaryFile, fileErr := photo.PrimaryFile()
 
 				if fileErr != nil {

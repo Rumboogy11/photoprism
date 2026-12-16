@@ -986,24 +986,46 @@ func (m *Photo) SaveDetails() error {
 	return fmt.Errorf("%w: %w", ErrDetailsNotSaved, err)
 }
 
+// LabelsBlockPriority returns the minimum generated label source priority that prevents
+// regenerating labels from src without force.
+func LabelsBlockPriority(src Src) int {
+	src = clean.ShortTypeLower(src)
+	if src == "" || src == SrcAuto {
+		return 1
+	} else if p := SrcPriority[src]; p > 0 {
+		return p
+	}
+
+	return 1
+}
+
 // ShouldGenerateLabels reports whether automatic vision labels should be generated for the photo.
 // It allows regeneration when forced, when no labels exist, or when only manual/high-uncertainty
 // labels are present so low-confidence results do not block improved predictions.
 func (m *Photo) ShouldGenerateLabels(force bool) bool {
+	return m.ShouldGenerateLabelsFrom(SrcAuto, force)
+}
+
+// ShouldGenerateLabelsFrom reports whether vision labels from src should be generated for the photo.
+// Higher-priority sources (such as OpenAI or Ollama) still run when only lower-priority generated
+// labels (such as built-in image classification) or caption-derived labels exist.
+func (m *Photo) ShouldGenerateLabelsFrom(src Src, force bool) bool {
 	// Return true if force is set or there are no labels yet.
 	if len(m.Labels) == 0 || force {
 		return true
 	}
 
-	// Check if any of the existing labels were generated using a vision model.
+	minPriority := LabelsBlockPriority(src)
+
+	// Check if any existing label already meets the requested label source priority.
 	for _, l := range m.Labels {
 		if l.Uncertainty >= 100 {
 			continue
 		}
 
-		if SrcGenerated[l.LabelSrc] > 0 {
+		if SrcGenerated[l.LabelSrc] >= minPriority {
 			return false
-		} else if l.LabelSrc == SrcCaption && SrcGenerated[m.CaptionSrc] > 0 {
+		} else if minPriority <= SrcPriority[SrcImage] && l.LabelSrc == SrcCaption && SrcGenerated[m.CaptionSrc] > 0 {
 			return false
 		}
 	}

@@ -45,12 +45,12 @@ func TestVisionWork_Needed(t *testing.T) {
 
 func TestVisionPictureStates(t *testing.T) {
 	t.Run("Empty", func(t *testing.T) {
-		assert.Empty(t, visionPictureStates(nil))
+		assert.Empty(t, visionPictureStates(nil, entity.SrcAuto))
 	})
 	t.Run("Fixture", func(t *testing.T) {
 		photo := entity.FindPhoto(entity.PhotoFixtures.Get("Photo02"))
 		require.NotNil(t, photo)
-		states := visionPictureStates([]visionPicture{{ID: photo.ID, UID: photo.PhotoUID}})
+		states := visionPictureStates([]visionPicture{{ID: photo.ID, UID: photo.PhotoUID}}, entity.SrcAuto)
 		require.Contains(t, states, photo.ID)
 		assert.Equal(t, photo.ID, states[photo.ID].ID)
 		assert.Equal(t, photo.PhotoCaption, states[photo.ID].PhotoCaption)
@@ -59,10 +59,12 @@ func TestVisionPictureStates(t *testing.T) {
 	})
 	t.Run("Error", func(t *testing.T) {
 		prev := findVisionStates
-		findVisionStates = func([]uint) (map[uint]query.PhotoVisionState, error) { return nil, errors.New("database is locked") }
+		findVisionStates = func([]uint, entity.Src) (map[uint]query.PhotoVisionState, error) {
+			return nil, errors.New("database is locked")
+		}
 		t.Cleanup(func() { findVisionStates = prev })
 		hook := captureVisionLog(t)
-		assert.Nil(t, visionPictureStates([]visionPicture{{ID: 1, UID: "ps6sg6be2lvl0y12"}}))
+		assert.Nil(t, visionPictureStates([]visionPicture{{ID: 1, UID: "ps6sg6be2lvl0y12"}}, entity.SrcOllama))
 		assert.Equal(t, []string{"vision: database is locked (find pictures with nothing to do)"}, visionLogMessages(hook))
 	})
 }
@@ -121,7 +123,7 @@ func TestVision_Start_SkipsBeforeLoad(t *testing.T) {
 	label := entity.FirstOrCreateLabel(entity.NewLabel("Vision Prefilter Existing", 0))
 	require.NotNil(t, label)
 	require.NoError(t, entity.UnscopedDb().Where("photo_id IN (?)", []uint{labeled.ID, unlabeled.ID}).Delete(&entity.PhotoLabel{}).Error)
-	require.NoError(t, entity.NewPhotoLabel(labeled.ID, label.ID, 20, entity.SrcImage).Create())
+	require.NoError(t, entity.NewPhotoLabel(labeled.ID, label.ID, 20, entity.SrcOllama).Create())
 
 	filter := "uid:" + strings.Join(uids, "|")
 
@@ -153,11 +155,40 @@ func TestVision_Start_SkipsBeforeLoad(t *testing.T) {
 		for _, pair := range [][2]*entity.Photo{{unlabeled, labeled}, {labeled, unlabeled}} {
 			photo, other := pair[0], pair[1]
 			require.NoError(t, entity.UnscopedDb().Where("photo_id IN (?)", []uint{photo.ID, other.ID}).Delete(&entity.PhotoLabel{}).Error)
-			require.NoError(t, entity.NewPhotoLabel(other.ID, label.ID, 20, entity.SrcImage).Create())
+			require.NoError(t, entity.NewPhotoLabel(other.ID, label.ID, 20, entity.SrcOllama).Create())
 			loads := countVisionLoads(t)
 			require.NoError(t, NewVision(conf).Start(filter, 0, []string{vision.ModelTypeLabels}, entity.SrcAuto, false, vision.RunManual))
 			assert.Equal(t, []string{photo.PhotoUID}, loads())
 		}
+	})
+	t.Run("UpgradesBuiltInLabelsForOpenAI", func(t *testing.T) {
+		previous := vision.Config
+		t.Cleanup(func() {
+			vision.Config = previous
+			vision.SetLabelsFunc(nil)
+		})
+
+		openAIModel := &vision.Model{Type: vision.ModelTypeLabels, Engine: vision.ApiFormatOpenAI}
+		openAIModel.ApplyEngineDefaults()
+		vision.Config = &vision.ConfigValues{Models: vision.Models{openAIModel}}
+		vision.SetLabelsFunc(func(vision.Files, media.Src, entity.Src) (classify.Labels, error) {
+			return classify.Labels{{Name: "openai-upgraded", Source: entity.SrcOpenAI, Uncertainty: 10, Priority: 1}}, nil
+		})
+
+		captionLabel := entity.FirstOrCreateLabel(entity.NewLabel("Vision Prefilter Caption", 0))
+		require.NotNil(t, captionLabel)
+		require.NoError(t, entity.UnscopedDb().Where("photo_id IN (?)", []uint{labeled.ID, unlabeled.ID}).Delete(&entity.PhotoLabel{}).Error)
+		require.NoError(t, entity.NewPhotoLabel(labeled.ID, label.ID, 20, entity.SrcImage).Create())
+		require.NoError(t, entity.UnscopedDb().Model(unlabeled).UpdateColumn("caption_src", entity.SrcOpenAI).Error)
+		require.NoError(t, entity.NewPhotoLabel(unlabeled.ID, captionLabel.ID, 10, entity.SrcCaption).Create())
+
+		loads := countVisionLoads(t)
+		require.NoError(t, NewVision(conf).Start(filter, 0, []string{vision.ModelTypeLabels}, entity.SrcAuto, false, vision.RunManual))
+		assert.ElementsMatch(t, uids, loads(), "built-in and caption-derived labels should not block OpenAI label generation")
+
+		secondLoads := countVisionLoads(t)
+		require.NoError(t, NewVision(conf).Start(filter, 0, []string{vision.ModelTypeLabels}, entity.SrcAuto, false, vision.RunManual))
+		assert.Empty(t, secondLoads(), "photos already labeled by OpenAI should skip without force")
 	})
 	t.Run("Faces", func(t *testing.T) {
 		loads := countVisionLoads(t)

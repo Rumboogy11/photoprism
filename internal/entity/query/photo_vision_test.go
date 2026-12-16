@@ -41,6 +41,71 @@ func TestGeneratedLabelSources(t *testing.T) {
 	assert.NotContains(t, sources, entity.SrcCaption)
 }
 
+func TestGeneratedLabelSourcesFor(t *testing.T) {
+	assert.Equal(t, generatedLabelSources(), generatedLabelSourcesFor(entity.SrcAuto))
+	assert.Equal(t, generatedLabelSources(), generatedLabelSourcesFor(entity.SrcImage))
+
+	openAISources := generatedLabelSourcesFor(entity.SrcOpenAI)
+	assert.Contains(t, openAISources, entity.SrcOpenAI)
+	assert.Contains(t, openAISources, entity.SrcOllama)
+	assert.Contains(t, openAISources, entity.SrcVision)
+	assert.NotContains(t, openAISources, entity.SrcImage)
+	assert.NotContains(t, openAISources, entity.SrcONNX)
+
+	assert.Empty(t, generatedLabelSourcesFor(entity.SrcAdmin))
+}
+
+func TestPhotoVisionStatesFor(t *testing.T) {
+	label := entity.FirstOrCreateLabel(entity.NewLabel("Vision States For", 0))
+	require.NotNil(t, label)
+
+	photo := entity.Photo{
+		PhotoUID:     "ptpvstatesfor001",
+		PhotoCaption: "A dog in the yard",
+		CaptionSrc:   entity.SrcOpenAI,
+	}
+	require.NoError(t, entity.UnscopedDb().Create(&photo).Error)
+	t.Cleanup(func() {
+		entity.UnscopedDb().Where("photo_id = ?", photo.ID).Delete(&entity.PhotoLabel{})
+		entity.UnscopedDb().Where("photo_id = ?", photo.ID).Delete(&entity.Details{})
+		entity.UnscopedDb().Delete(&photo)
+	})
+
+	require.NoError(t, entity.NewPhotoLabel(photo.ID, label.ID, 20, entity.SrcImage).Create())
+
+	statesImage, err := PhotoVisionStatesFor([]uint{photo.ID}, entity.SrcImage)
+	require.NoError(t, err)
+	assert.True(t, statesImage[photo.ID].GeneratedLabels)
+
+	statesOpenAI, err := PhotoVisionStatesFor([]uint{photo.ID}, entity.SrcOpenAI)
+	require.NoError(t, err)
+	assert.False(t, statesOpenAI[photo.ID].GeneratedLabels)
+
+	captionLabel := entity.FirstOrCreateLabel(entity.NewLabel("Yard Dog Caption", 0))
+	require.NotNil(t, captionLabel)
+	require.NoError(t, entity.NewPhotoLabel(photo.ID, captionLabel.ID, 10, entity.SrcCaption).Create())
+
+	statesAuto, err := PhotoVisionStates([]uint{photo.ID})
+	require.NoError(t, err)
+	assert.True(t, statesAuto[photo.ID].GeneratedLabels)
+
+	statesOpenAIWithCaption, err := PhotoVisionStatesFor([]uint{photo.ID}, entity.SrcOpenAI)
+	require.NoError(t, err)
+	assert.False(t, statesOpenAIWithCaption[photo.ID].GeneratedLabels)
+
+	statesAdmin, err := PhotoVisionStatesFor([]uint{photo.ID}, entity.SrcAdmin)
+	require.NoError(t, err)
+	assert.False(t, statesAdmin[photo.ID].GeneratedLabels)
+
+	openAILabel := entity.FirstOrCreateLabel(entity.NewLabel("Yard Dog OpenAI", 0))
+	require.NotNil(t, openAILabel)
+	require.NoError(t, entity.NewPhotoLabel(photo.ID, openAILabel.ID, 15, entity.SrcOpenAI).Create())
+
+	statesOpenAIDone, err := PhotoVisionStatesFor([]uint{photo.ID}, entity.SrcOpenAI)
+	require.NoError(t, err)
+	assert.True(t, statesOpenAIDone[photo.ID].GeneratedLabels)
+}
+
 // TestPhotoVisionStates verifies the states match the regeneration checks of the loaded photos.
 func TestPhotoVisionStates(t *testing.T) {
 	t.Run("Empty", func(t *testing.T) {

@@ -585,6 +585,45 @@ func TestPhoto_ShouldGenerateLabels(t *testing.T) {
 	})
 }
 
+func TestPhoto_ShouldGenerateLabelsFrom(t *testing.T) {
+	t.Run("OpenAIIgnoresBuiltInLabels", func(t *testing.T) {
+		p := Photo{
+			Labels: []PhotoLabel{{LabelSrc: SrcImage, Uncertainty: 20}},
+		}
+		assert.False(t, p.ShouldGenerateLabels(false))
+		assert.False(t, p.ShouldGenerateLabelsFrom(SrcImage, false))
+		assert.True(t, p.ShouldGenerateLabelsFrom(SrcONNX, false))
+		assert.True(t, p.ShouldGenerateLabelsFrom(SrcOllama, false))
+		assert.True(t, p.ShouldGenerateLabelsFrom(SrcOpenAI, false))
+	})
+	t.Run("OpenAIIgnoresCaptionDerivedLabels", func(t *testing.T) {
+		p := Photo{
+			CaptionSrc: SrcOpenAI,
+			Labels: []PhotoLabel{
+				{LabelSrc: SrcImage, Uncertainty: 20},
+				{LabelSrc: SrcCaption, Uncertainty: 10},
+			},
+		}
+		assert.False(t, p.ShouldGenerateLabels(false))
+		assert.False(t, p.ShouldGenerateLabelsFrom(SrcImage, false))
+		assert.True(t, p.ShouldGenerateLabelsFrom(SrcOpenAI, false))
+	})
+	t.Run("OpenAISkipsExistingOpenAILabels", func(t *testing.T) {
+		p := Photo{
+			Labels: []PhotoLabel{{LabelSrc: SrcOpenAI, Uncertainty: 15}},
+		}
+		assert.False(t, p.ShouldGenerateLabelsFrom(SrcOpenAI, false))
+		assert.False(t, p.ShouldGenerateLabelsFrom(SrcImage, false))
+		assert.True(t, p.ShouldGenerateLabelsFrom(SrcOpenAI, true))
+	})
+	t.Run("OpenAIRunsWhenRemoved", func(t *testing.T) {
+		p := Photo{
+			Labels: []PhotoLabel{{LabelSrc: SrcOpenAI, Uncertainty: 100}},
+		}
+		assert.True(t, p.ShouldGenerateLabelsFrom(SrcOpenAI, false))
+	})
+}
+
 func TestPhoto_ShouldGenerateCaption(t *testing.T) {
 	ctx := []struct {
 		name   string

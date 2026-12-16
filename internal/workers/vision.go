@@ -56,6 +56,11 @@ func (w *Vision) Workers() int {
 // StartScheduled executes the worker in scheduled mode, selecting models that
 // are allowed to run in the RunOnSchedule context.
 func (w *Vision) StartScheduled() {
+	if w.conf != nil && w.conf.VisionPaused() {
+		log.Debugf("scheduler: skipping vision run because vision is paused")
+		return
+	}
+
 	models := w.scheduledModels()
 
 	if len(models) == 0 {
@@ -135,6 +140,11 @@ func (w *Vision) Start(filter string, count int, models []string, customSrc stri
 		}
 	}()
 
+	if runType != vision.RunManual && w.conf != nil && w.conf.VisionPaused() {
+		log.Debugf("vision: skipping %s run because vision is paused", runType)
+		return nil
+	}
+
 	// A face migration runs from another process and rewrites every marker vector, so generating
 	// embeddings alongside it would write them in the model it is migrating away from.
 	if held := w.conf.FacesLocked(); held != "" {
@@ -206,15 +216,18 @@ func (w *Vision) Start(filter string, count int, models []string, customSrc stri
 		log.Infof("vision: processing %s", english.Plural(n, "picture", "pictures"))
 	}
 
+	labelSrc := effectiveLabelSource(customSrc)
+
 	// Without force, pictures with nothing to do are skipped before they are loaded, unless faces are detected,
 	// which applies to every picture. The state is read per page, shortly before the pictures are processed.
-	work := visionWork{labels: updateLabels, captions: updateCaptions, nsfw: updateNsfw, captionSrc: customSrc}
+	work := visionWork{labels: updateLabels, captions: updateCaptions, nsfw: updateNsfw, labelSrc: labelSrc, captionSrc: customSrc}
 	prefilter := !force && !detectFaces
 	pageSize := max(visionStatesPageSize, 1)
 	var states map[uint]query.PhotoVisionState
 
 	opts := visionRunOptions{
 		customSrc:      customSrc,
+		labelSrc:       labelSrc,
 		force:          force,
 		updateLabels:   updateLabels,
 		updateCaptions: updateCaptions,
@@ -232,7 +245,7 @@ func (w *Vision) Start(filter string, count int, models []string, customSrc stri
 			events.FlushDue()
 
 			if prefilter && i%pageSize == 0 {
-				states = visionPictureStates(pictures[i:min(i+pageSize, len(pictures))])
+				states = visionPictureStates(pictures[i:min(i+pageSize, len(pictures))], work.labelSrc)
 			}
 
 			if prefilter && states != nil {
@@ -297,7 +310,7 @@ func (w *Vision) Start(filter string, count int, models []string, customSrc stri
 			}
 
 			if prefilter && i%pageSize == 0 {
-				states = visionPictureStates(pictures[i:min(i+pageSize, len(pictures))])
+				states = visionPictureStates(pictures[i:min(i+pageSize, len(pictures))], work.labelSrc)
 			}
 
 			if prefilter && states != nil {
@@ -371,11 +384,28 @@ func (w *Vision) Start(filter string, count int, models []string, customSrc stri
 
 type visionRunOptions struct {
 	customSrc      string
+	labelSrc       entity.Src
 	force          bool
 	updateLabels   bool
 	updateCaptions bool
 	updateNsfw     bool
 	detectFaces    bool
+}
+
+// effectiveLabelSource resolves the target label source from customSrc or the configured labels model.
+func effectiveLabelSource(customSrc entity.Src) entity.Src {
+	src := clean.ShortTypeLower(customSrc)
+	if src != "" && src != entity.SrcAuto {
+		return src
+	}
+
+	if vision.Config != nil {
+		if model := vision.Config.Model(vision.ModelTypeLabels); model != nil {
+			return model.GetSource()
+		}
+	}
+
+	return entity.SrcAuto
 }
 
 type visionPictureResult struct {
@@ -395,7 +425,12 @@ func (w *Vision) processPicture(picture visionPicture, opts visionRunOptions, sa
 
 	logName := m.String()
 
-	generateLabels := opts.updateLabels && m.ShouldGenerateLabels(opts.force)
+	labelSrc := opts.labelSrc
+	if labelSrc == "" {
+		labelSrc = effectiveLabelSource(opts.customSrc)
+	}
+
+	generateLabels := opts.updateLabels && m.ShouldGenerateLabelsFrom(labelSrc, opts.force)
 	generateCaptions := opts.updateCaptions && m.ShouldGenerateCaption(opts.customSrc, opts.force)
 	detectNsfw := opts.updateNsfw && (!m.PhotoPrivate || opts.force)
 

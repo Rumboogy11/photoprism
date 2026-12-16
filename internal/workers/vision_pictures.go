@@ -107,13 +107,13 @@ var visionStatesPageSize = 1000
 // loadVisionPhoto loads a picture with the labels and details the vision worker needs.
 var loadVisionPhoto = query.PhotoByUID
 
-// findVisionStates reads the vision state of photos by ID.
-var findVisionStates = query.PhotoVisionStates
+// findVisionStates reads the vision state of photos by ID for the given label source.
+var findVisionStates = query.PhotoVisionStatesFor
 
-// visionWork describes which models a vision run applies without force, and the source of its captions.
+// visionWork describes which models a vision run applies without force, and the label/caption sources.
 type visionWork struct {
 	labels, captions, nsfw bool
-	captionSrc             entity.Src
+	labelSrc, captionSrc   entity.Src
 }
 
 // needed reports whether a picture may have work to do, so that it must be loaded. It mirrors the checks
@@ -130,14 +130,14 @@ func (w visionWork) needed(state query.PhotoVisionState, found bool) bool {
 
 // visionPictureStates returns the vision state of the pictures, or nil if it cannot be read, in which case
 // every picture is loaded.
-func visionPictureStates(pictures []visionPicture) map[uint]query.PhotoVisionState {
+func visionPictureStates(pictures []visionPicture, labelSrc entity.Src) map[uint]query.PhotoVisionState {
 	ids := make([]uint, 0, len(pictures))
 
 	for _, picture := range pictures {
 		ids = append(ids, picture.ID)
 	}
 
-	states, err := findVisionStates(ids)
+	states, err := findVisionStates(ids, labelSrc)
 
 	if err != nil {
 		log.Warnf("vision: %s (find pictures with nothing to do)", clean.Error(err))

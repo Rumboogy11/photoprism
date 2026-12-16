@@ -355,4 +355,73 @@ func TestSessionConfig_WithFallback(t *testing.T) {
 		assert.Equal(t, 2, calls)
 		assert.Equal(t, ProviderCPU, cfg.Provider)
 	})
+	t.Run("SecondaryCUDADeviceSucceeds", func(t *testing.T) {
+		requireSessionRuntime(t)
+		hook := captureProviderLog(t)
+		forceProvider(t)
+
+		cudaFallbackDeviceIDs = func() []string { return []string{"1"} }
+		var triedDevices []string
+		appendCUDADeviceVar = func(_ *onnxruntime.SessionOptions, deviceID string) error {
+			triedDevices = append(triedDevices, deviceID)
+			return nil
+		}
+
+		cfg, err := NewSessionConfig(SessionSettings{Provider: ProviderCUDA, IntraOpThreads: 1})
+		require.NoError(t, err)
+		t.Cleanup(cfg.Destroy)
+		require.Equal(t, ProviderCUDA, cfg.Provider)
+		require.Equal(t, "0", cfg.deviceID)
+
+		calls := 0
+		require.NoError(t, cfg.WithFallback("model.onnx", func(*onnxruntime.SessionOptions) error {
+			calls++
+			if calls == 1 {
+				return errors.New("CUDA failure 2: out of memory")
+			}
+			return nil
+		}))
+
+		assert.Equal(t, 2, calls)
+		assert.Equal(t, []string{"1"}, triedDevices)
+		assert.Equal(t, ProviderCUDA, cfg.Provider)
+		assert.Equal(t, "1", cfg.deviceID)
+		assertSpinningDisabled(t, cfg.Options)
+
+		entry := hook.LastEntry()
+		require.NotNil(t, entry)
+		assert.Equal(t, logrus.WarnLevel, entry.Level)
+		assert.Contains(t, entry.Message, "cuda device 0 cannot load model.onnx")
+		assert.Contains(t, entry.Message, "using device 1 instead")
+	})
+	t.Run("SecondaryCUDAFailureFallsBackToCPU", func(t *testing.T) {
+		requireSessionRuntime(t)
+		hook := captureProviderLog(t)
+		forceProvider(t)
+
+		cudaFallbackDeviceIDs = func() []string { return []string{"1"} }
+		appendCUDADeviceVar = func(*onnxruntime.SessionOptions, string) error { return nil }
+
+		cfg, err := NewSessionConfig(SessionSettings{Provider: ProviderCUDA, IntraOpThreads: 1})
+		require.NoError(t, err)
+		t.Cleanup(cfg.Destroy)
+
+		calls := 0
+		require.NoError(t, cfg.WithFallback("model.onnx", func(*onnxruntime.SessionOptions) error {
+			calls++
+			if calls <= 2 {
+				return errors.New("CUDA failure 2: out of memory")
+			}
+			return nil
+		}))
+
+		assert.Equal(t, 3, calls)
+		assert.Equal(t, ProviderCPU, cfg.Provider)
+		assertSpinningDisabled(t, cfg.Options)
+
+		entries := hook.AllEntries()
+		require.NotEmpty(t, entries)
+		assert.Equal(t, logrus.WarnLevel, entries[len(entries)-1].Level)
+		assert.Contains(t, entries[len(entries)-1].Message, "using the cpu instead")
+	})
 }

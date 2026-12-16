@@ -19,6 +19,7 @@ var ErrGeometryUnknown = errors.New("input geometry is not resolved")
 type SessionConfig struct {
 	Options  *onnxruntime.SessionOptions
 	Provider Provider
+	deviceID string
 	settings SessionSettings
 }
 
@@ -31,7 +32,12 @@ func NewSessionConfig(settings SessionSettings) (*SessionConfig, error) {
 		return nil, err
 	}
 
-	return &SessionConfig{Options: opts, Provider: provider, settings: settings}, nil
+	deviceID := ""
+	if provider == ProviderCUDA {
+		deviceID = "0"
+	}
+
+	return &SessionConfig{Options: opts, Provider: provider, deviceID: deviceID, settings: settings}, nil
 }
 
 // Destroy releases the session options. Sessions already created from them keep working and
@@ -59,11 +65,46 @@ func (c *SessionConfig) WithFallback(modelPath string, load func(opts *onnxrunti
 		return err
 	}
 
+	if c.Provider == ProviderCUDA && c.tryFallbackCUDADevices(modelPath, load, err) {
+		return nil
+	}
+
 	if !c.fallBackToCPU(modelPath, err) {
 		return err
 	}
 
 	return load(c.Options)
+}
+
+// tryFallbackCUDADevices retries load against secondary CUDA devices when the active GPU fails.
+func (c *SessionConfig) tryFallbackCUDADevices(modelPath string, load func(opts *onnxruntime.SessionOptions) error, primaryErr error) bool {
+	for _, deviceID := range cudaFallbackDeviceIDs() {
+		if deviceID == "" || deviceID == c.deviceID {
+			continue
+		}
+
+		nextOpts, optErr := newCUDADeviceSessionOptions(c.settings, deviceID)
+		if optErr != nil {
+			log.Debugf("onnx: %s device %s unavailable for %s (%s)",
+				c.Provider, deviceID, clean.Log(filepath.Base(modelPath)), providerError(optErr))
+			continue
+		}
+
+		if nextErr := load(nextOpts); nextErr == nil {
+			log.Warnf("onnx: %s device %s cannot load %s (%s), using device %s instead",
+				c.Provider, c.deviceID, clean.Log(filepath.Base(modelPath)), providerError(primaryErr), deviceID)
+			DestroySessionOptions(c.Options)
+			c.Options = nextOpts
+			c.deviceID = deviceID
+			return true
+		} else {
+			log.Debugf("onnx: %s device %s cannot load %s (%s)",
+				c.Provider, deviceID, clean.Log(filepath.Base(modelPath)), providerError(nextErr))
+			DestroySessionOptions(nextOpts)
+		}
+	}
+
+	return false
 }
 
 // fallBackToCPU rebuilds the options CPU-only, keeping the thread counts, and reports whether

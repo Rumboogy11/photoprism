@@ -2,6 +2,7 @@ package onnx
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,11 +38,19 @@ func stubAppendProvider(t *testing.T, fn func(*onnxruntime.SessionOptions) error
 	t.Helper()
 
 	orig := appendProviderVar
+	origDevices := cudaFallbackDeviceIDs
+	origDeviceAppend := appendCUDADeviceVar
+	origQuery := queryGPUFreeMemory
 	resetProviderFailures()
 	appendProviderVar = fn
+	cudaFallbackDeviceIDs = func() []string { return nil }
+	queryGPUFreeMemory = func() ([]cudaGPUInfo, error) { return nil, nil }
 
 	t.Cleanup(func() {
 		appendProviderVar = orig
+		cudaFallbackDeviceIDs = origDevices
+		appendCUDADeviceVar = origDeviceAppend
+		queryGPUFreeMemory = origQuery
 		resetProviderFailures()
 	})
 }
@@ -401,6 +410,39 @@ func TestCUDAProviderOptions(t *testing.T) {
 	})
 	t.Run("SelectsFirstDevice", func(t *testing.T) {
 		assert.Equal(t, "0", cudaProviderOptions()["device_id"])
+		assert.Equal(t, "1", cudaProviderOptionsForDevice("1")["device_id"])
+		assert.Equal(t, "0", cudaProviderOptionsForDevice("1")["use_tf32"])
+	})
+	t.Run("PreferredDeviceSwitchesWhenLowVRAM", func(t *testing.T) {
+		hook := captureProviderLog(t)
+		t.Setenv("CUDA_VISIBLE_DEVICES", "")
+
+		origQuery := queryGPUFreeMemory
+		t.Cleanup(func() { queryGPUFreeMemory = origQuery })
+		queryGPUFreeMemory = func() ([]cudaGPUInfo, error) {
+			return parseGPUFreeMemory("0, 506\n1, 6090\n"), nil
+		}
+
+		selectPreferredCUDADevice()
+		assert.Equal(t, "1", os.Getenv("CUDA_VISIBLE_DEVICES"))
+
+		entry := hook.LastEntry()
+		require.NotNil(t, entry)
+		assert.Contains(t, entry.Message, "cuda device 0 has 506 MiB free VRAM, using device 1 instead")
+	})
+	t.Run("PreferredDeviceKeepsPrimaryWhenEnoughVRAM", func(t *testing.T) {
+		hook := captureProviderLog(t)
+		t.Setenv("CUDA_VISIBLE_DEVICES", "")
+
+		origQuery := queryGPUFreeMemory
+		t.Cleanup(func() { queryGPUFreeMemory = origQuery })
+		queryGPUFreeMemory = func() ([]cudaGPUInfo, error) {
+			return parseGPUFreeMemory("0, 8192\n1, 6090\n"), nil
+		}
+
+		selectPreferredCUDADevice()
+		assert.Empty(t, os.Getenv("CUDA_VISIBLE_DEVICES"))
+		assert.Empty(t, hook.AllEntries())
 	})
 }
 

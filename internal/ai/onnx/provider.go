@@ -2,7 +2,12 @@ package onnx
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -24,6 +29,9 @@ const (
 // DefaultProvider is the execution provider used when none is configured.
 const DefaultProvider = ProviderCPU
 
+// cudaMinFreeMemoryMiB is the minimum free VRAM required on GPU 0 before preferring another GPU.
+const cudaMinFreeMemoryMiB = 1500
+
 // providerErrorLen bounds a runtime error in a log line.
 const providerErrorLen = 200
 
@@ -43,6 +51,24 @@ var Providers = []Provider{ProviderCPU, ProviderCUDA}
 // appendProviderVar applies a non-default execution provider, and is a variable so that the
 // fall back can be tested on a machine where the provider does work.
 var appendProviderVar = appendCUDAProvider
+
+// appendCUDADeviceVar applies the CUDA execution provider for a specific device ID, and is a
+// variable so multi-GPU device fallback can be tested without physical GPUs.
+var appendCUDADeviceVar = appendCUDADeviceProvider
+
+// cudaFallbackDeviceIDs returns secondary CUDA device IDs to try after device 0 fails,
+// and is a variable so tests can supply deterministic device candidates.
+var cudaFallbackDeviceIDs = defaultCUDAFallbackDeviceIDs
+
+// cudaGPUInfo describes a host NVIDIA GPU index and its currently free VRAM in MiB.
+type cudaGPUInfo struct {
+	Index   string
+	FreeMiB int
+}
+
+// queryGPUFreeMemory returns available NVIDIA GPUs and their free VRAM, and is a variable
+// so device selection can be tested without nvidia-smi.
+var queryGPUFreeMemory = defaultQueryGPUFreeMemory
 
 var (
 	// providerFailures remembers why a provider could not be applied, so it is tried once per process.
@@ -145,6 +171,10 @@ func appendProvider(p Provider, opts *onnxruntime.SessionOptions) error {
 		return err
 	}
 
+	if p == ProviderCUDA {
+		selectPreferredCUDADevice()
+	}
+
 	err := appendProviderVar(opts)
 
 	if err == nil {
@@ -211,6 +241,11 @@ func newBaseSessionOptions(settings SessionSettings) (*onnxruntime.SessionOption
 // rounds the mantissa and moves an embedding far more than kernel order does. Embeddings are
 // persisted and compared by distance, so both providers must compute the same graph in FP32.
 func appendCUDAProvider(opts *onnxruntime.SessionOptions) error {
+	return appendCUDADeviceProvider(opts, "0")
+}
+
+// appendCUDADeviceProvider adds the CUDA execution provider bound to the given device ID.
+func appendCUDADeviceProvider(opts *onnxruntime.SessionOptions, deviceID string) error {
 	cudaOpts, err := onnxruntime.NewCUDAProviderOptions()
 
 	if err != nil {
@@ -223,7 +258,7 @@ func appendCUDAProvider(opts *onnxruntime.SessionOptions) error {
 		}
 	}()
 
-	if err = cudaOpts.Update(cudaProviderOptions()); err != nil {
+	if err = cudaOpts.Update(cudaProviderOptionsForDevice(deviceID)); err != nil {
 		return err
 	}
 
@@ -233,11 +268,134 @@ func appendCUDAProvider(opts *onnxruntime.SessionOptions) error {
 // cudaProviderOptions returns the options the CUDA provider is configured with. It is separate
 // so that the values guarding persisted embeddings can be asserted without a device.
 func cudaProviderOptions() map[string]string {
+	return cudaProviderOptionsForDevice("0")
+}
+
+// cudaProviderOptionsForDevice returns the CUDA provider options for the specified device ID.
+func cudaProviderOptionsForDevice(deviceID string) map[string]string {
 	return map[string]string{
-		"device_id": "0",
+		"device_id": deviceID,
 		// Off because the runtime enables it by default on Ampere and later; see above.
 		"use_tf32": "0",
 	}
+}
+
+// newCUDADeviceSessionOptions creates session options configured for a specific CUDA device ID.
+func newCUDADeviceSessionOptions(settings SessionSettings, deviceID string) (*onnxruntime.SessionOptions, error) {
+	opts, err := newBaseSessionOptions(settings)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if err = appendCUDADeviceVar(opts, deviceID); err != nil {
+		DestroySessionOptions(opts)
+		return nil, err
+	}
+
+	return opts, nil
+}
+
+// defaultCUDAFallbackDeviceIDs returns secondary numeric NVIDIA device IDs present under /dev.
+func defaultCUDAFallbackDeviceIDs() []string {
+	if v := strings.TrimSpace(os.Getenv("CUDA_VISIBLE_DEVICES")); v != "" && !strings.Contains(v, ",") {
+		return nil
+	}
+
+	matches, err := filepath.Glob("/dev/nvidia[0-9]*")
+	if err != nil || len(matches) == 0 {
+		return nil
+	}
+
+	var ids []int
+	for _, m := range matches {
+		suffix := strings.TrimPrefix(filepath.Base(m), "nvidia")
+		if id, convErr := strconv.Atoi(suffix); convErr == nil && id > 0 {
+			ids = append(ids, id)
+		}
+	}
+
+	slices.Sort(ids)
+
+	result := make([]string, 0, len(ids))
+	for _, id := range ids {
+		result = append(result, strconv.Itoa(id))
+	}
+
+	return result
+}
+
+// selectPreferredCUDADevice sets CUDA_VISIBLE_DEVICES to a secondary GPU before CUDA driver
+// initialization when GPU 0 lacks sufficient free VRAM and another GPU has capacity.
+func selectPreferredCUDADevice() {
+	if strings.TrimSpace(os.Getenv("CUDA_VISIBLE_DEVICES")) != "" {
+		return
+	}
+
+	gpus, err := queryGPUFreeMemory()
+	if err != nil || len(gpus) < 2 {
+		return
+	}
+
+	primary := gpus[0]
+	if primary.FreeMiB >= cudaMinFreeMemoryMiB {
+		return
+	}
+
+	best := primary
+	for _, gpu := range gpus[1:] {
+		if gpu.FreeMiB >= cudaMinFreeMemoryMiB && (best.Index == primary.Index || gpu.FreeMiB > best.FreeMiB) {
+			best = gpu
+		}
+	}
+
+	if best.Index == primary.Index {
+		for _, gpu := range gpus[1:] {
+			if gpu.FreeMiB > best.FreeMiB {
+				best = gpu
+			}
+		}
+	}
+
+	if best.Index == primary.Index || best.Index == "" {
+		return
+	}
+
+	if err := os.Setenv("CUDA_VISIBLE_DEVICES", best.Index); err == nil {
+		log.Warnf("onnx: cuda device %s has %d MiB free VRAM, using device %s instead",
+			primary.Index, primary.FreeMiB, best.Index)
+	}
+}
+
+// defaultQueryGPUFreeMemory reads GPU indices and free VRAM in MiB using nvidia-smi.
+func defaultQueryGPUFreeMemory() ([]cudaGPUInfo, error) {
+	out, err := exec.Command("nvidia-smi", "--query-gpu=index,memory.free", "--format=csv,noheader,nounits").Output()
+	if err != nil {
+		return nil, err
+	}
+
+	return parseGPUFreeMemory(string(out)), nil
+}
+
+// parseGPUFreeMemory parses "index, free_mib" lines emitted by nvidia-smi.
+func parseGPUFreeMemory(output string) []cudaGPUInfo {
+	var gpus []cudaGPUInfo
+	for line := range strings.SplitSeq(strings.TrimSpace(output), "\n") {
+		idx, freeStr, ok := strings.Cut(line, ",")
+		if !ok {
+			continue
+		}
+
+		idx = strings.TrimSpace(idx)
+		freeMiB, err := strconv.Atoi(strings.TrimSpace(freeStr))
+		if idx == "" || err != nil {
+			continue
+		}
+
+		gpus = append(gpus, cudaGPUInfo{Index: idx, FreeMiB: freeMiB})
+	}
+
+	return gpus
 }
 
 // providerError renders a runtime error for a log line.

@@ -9,6 +9,7 @@ import (
 	"github.com/photoprism/photoprism/internal/config/customize"
 	"github.com/photoprism/photoprism/internal/entity"
 	"github.com/photoprism/photoprism/internal/event"
+	"github.com/photoprism/photoprism/internal/mutex"
 	"github.com/photoprism/photoprism/internal/photoprism/get"
 	"github.com/photoprism/photoprism/pkg/clean"
 	"github.com/photoprism/photoprism/pkg/i18n"
@@ -113,6 +114,10 @@ func SaveSettings(router *gin.RouterGroup) {
 				settingsErr(s, "app", err)
 				AbortSaveFailed(c)
 				return
+			}
+
+			if settings.Index.PauseVision {
+				mutex.VisionWorker.Cancel()
 			}
 
 			// Update user preferences.

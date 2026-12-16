@@ -90,6 +90,9 @@ func StartIndexing(router *gin.RouterGroup) {
 		skipArchived := settings.Index.SkipArchived
 
 		indOpt := photoprism.NewIndexOptions(filepath.Clean(frm.Path), frm.Rescan, convert, true, false, skipArchived, conf)
+		if conf.VisionPaused() {
+			indOpt.DisableVision()
+		}
 		indOpt.SetUser(s.GetUser())
 
 		if len(indOpt.Path) > 1 {

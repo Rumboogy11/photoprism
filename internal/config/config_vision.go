@@ -364,6 +364,15 @@ func (c *Config) VisionFilter() string {
 	return strings.TrimSpace(c.options.VisionFilter)
 }
 
+// VisionPaused reports whether automatic and UI-triggered vision runs are paused.
+func (c *Config) VisionPaused() bool {
+	if c == nil {
+		return false
+	}
+
+	return c.Settings().Index.PauseVision
+}
+
 // VisionModelShouldRun reports whether the configured vision model of the
 // specified type should execute in a given scheduling context. Face detection
 // delegates to FaceEngineShouldRun so detection and embedding stay aligned.

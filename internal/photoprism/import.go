@@ -222,6 +222,9 @@ func (imp *Import) Run(opt ImportOptions) (done fs.Done, result error) {
 	settings := imp.conf.Settings()
 	convert := settings.Index.Convert && imp.conf.SidecarWritable()
 	indexOpt := NewIndexOptions("/", true, convert, true, false, false, imp.conf)
+	if imp.conf.VisionPaused() {
+		indexOpt.DisableVision()
+	}
 	indexOpt.UID = opt.UID
 	indexOpt.Action = opt.Action
 	skipRaw := imp.conf.DisableRaw()

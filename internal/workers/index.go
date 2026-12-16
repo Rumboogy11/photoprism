@@ -60,6 +60,9 @@ func (w *Index) Start() (err error) {
 
 	convert := settings.Index.Convert && conf.SidecarWritable()
 	indOpt := photoprism.NewIndexOptions(entity.RootPath, false, convert, true, false, true, conf)
+	if conf.VisionPaused() {
+		indOpt.DisableVision()
+	}
 	indOpt.Action = photoprism.ActionAutoIndex
 
 	lastRun, lastFound := ind.LastRun()

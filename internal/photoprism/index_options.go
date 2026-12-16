@@ -70,6 +70,18 @@ func NewIndexOptions(path string, rescan, convert, stack, facesOnly, skipArchive
 	return result
 }
 
+// DisableVision turns off inline vision processing for scheduled, background, and UI-triggered runs.
+func (o *IndexOptions) DisableVision() {
+	if o == nil {
+		return
+	}
+
+	o.DetectFaces = false
+	o.DetectNsfw = false
+	o.DetectNSFWLabels = false
+	o.GenerateLabels = false
+}
+
 // ResolveIndexPath resolves the index subpath under originalsPath and returns the absolute directory to
 // scan. Empty, ".", and "/" resolve to the originals root; paths that would escape the originals directory
 // are rejected, and so are paths in a storage folder, which an index run of the root skips as well.

@@ -53,6 +53,18 @@
             persistent-hint
           >
           </v-checkbox>
+          <v-switch
+            v-if="isAdmin"
+            v-model="settings.index.pauseVision"
+            :disabled="!ready"
+            color="primary"
+            :label="$gettext('Pause Vision')"
+            :hint="$gettext('Stop current and skip scheduled, background, and UI-triggered vision runs.')"
+            prepend-icon="mdi-pause-circle-outline"
+            persistent-hint
+            @update:model-value="onChange"
+          >
+          </v-switch>
         </div>
       </div>
       <div class="form-actions">
